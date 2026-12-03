@@ -1,0 +1,75 @@
+name: Build and publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Package folder, e.g. openssh'
+        required: true
+        type: string
+      version:
+        description: 'Version to build, as check.sh prints it'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency: build-${{ inputs.package }}
+
+env:
+  PACKAGE: ${{ inputs.package }}
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  build:
+    runs-on: [self-hosted, packages]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: |
+          [[ "$PACKAGE" =~ ^[a-z0-9-]+$ && -f "$PACKAGE/build.sh" ]] || { echo "::error::No package $PACKAGE"; exit 1; }
+          rm -rf out && mkdir out
+          docker run --rm -v "$PWD/$PACKAGE:/pkg:ro" -v "$PWD/out:/out" -e VERSION -e OWNER="$(id -u):$(id -g)" \
+            debian:trixie bash -c 'bash /pkg/build.sh "$VERSION"; status=$?; chown -R "$OWNER" /out; exit $status'
+          ls -l out
+
+      # Only main publishes; a branch run just builds
+      - name: Publish to apt.0x23.me/${{ inputs.package }}
+        if: github.ref == 'refs/heads/main'
+        env:
+          HOME: ${{ runner.temp }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+          bash scripts/publish-apt.sh out repo
+          rsync -rlt --delete --chmod=D755,F644 \
+            -e "ssh -i /var/lib/apt-publish/id_ed25519 -o ControlMaster=no -o ControlPath=none" \
+            repo/ "apt-publish@10.23.32.41:$PACKAGE/"
+
+      # One open issue per package; the next good build closes it
+      - name: Open or update the failure issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Build failed: $PACKAGE"
+          body="$PACKAGE $VERSION: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          issue=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body" --assignee soupdiver
+          fi
+
+      - name: Close the failure issue
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Build failed: $PACKAGE"
+          for issue in $(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq ".[] | select(.title == \"$title\") | .number"); do
+            gh issue close "$issue" --comment "Built $PACKAGE $VERSION: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          done

@@ -1,0 +1,35 @@
+name: Check for new versions
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check every package and start builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=0
+          for check in */check.sh; do
+            package=${check%/check.sh}
+            if ! version=$(bash "$check"); then
+              echo "::error::Check for $package failed"; failed=1; continue
+            fi
+            if [ -n "$version" ]; then
+              echo "$package: building $version"
+              gh workflow run build.yml -f package="$package" -f version="$version"
+            else
+              echo "$package: up to date"
+            fi
+          done
+          exit $failed
