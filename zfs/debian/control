@@ -1,0 +1,16 @@
+Source: zfs-dkms
+Section: kernel
+Priority: optional
+Maintainer: 0x23 <packages@0x23.me>
+Build-Depends: debhelper-compat (= 13), dh-dkms
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+
+Package: zfs-dkms
+Architecture: all
+Depends: dkms, zfsutils-linux (>= 2.4.4~), zfsutils-linux (<< 2.4.5~), ${misc:Depends}
+Description: OpenZFS 2.4.4 kernel modules with unreleased fixes, as DKMS source
+ The zfs and spl modules of Proxmox's zfs-linux 2.4.4-pve1, with fixes that
+ OpenZFS has merged but not released yet. DKMS builds them for every kernel
+ that has its headers installed, and they take the place of the kernel's
+ own modules.
