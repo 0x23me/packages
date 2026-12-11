@@ -1,0 +1,99 @@
+From cd25138a8299b6f31dcbac7e2be2e8dc5b268e49 Mon Sep 17 00:00:00 2001
+From: Matthew Ahrens <matt@mahrens.org>
+Date: Thu, 22 Oct 2026 16:53:04 -0700
+Subject: [PATCH] dsl_deadlist_open(): clean up on error
+
+Since c33a55b0c2, dsl_deadlist_open() can fail, but when
+dmu_bonus_hold() fails it leaves dl_os set.  dsl_deadlist_is_open()
+then returns true, and the error paths of dsl_dataset_hold_obj() and
+dsl_dir_hold_obj() call dsl_deadlist_close(), which does
+dmu_buf_rele(NULL).  For a livelist, dsl_dir_livelist_close() also
+destroys dd_pending_allocs and dd_pending_frees, which were never
+created.  Importing a pool with a damaged deadlist object can thus
+crash the kernel (#17809).
+
+Make dsl_deadlist_open() set dl_os, dl_object and dl_lock only once
+it has succeeded, also for an old-format deadlist whose bpobj_open()
+fails, so that a failed open leaves the deadlist not open.  Likewise
+initialize bpo_lock only once bpobj_open() has succeeded.
+
+Add a test that damages the MOS dnode block holding a snapshot's
+deadlist object and holds that snapshot.
+
+Reviewed-by: Alexander Motin <alexander.motin@TrueNAS.com>
+Reviewed-by: Brian Behlendorf <behlendorf1@llnl.gov>
+Signed-off-by: Matthew Ahrens <matt@mahrens.org>
+Co-authored-by: Igor Ostapenko <igor.ostapenko@klarasystems.com>
+Closes #17809
+Closes #19515
+(cherry picked from commit 4733b98c285cbd155dd19d9bcb48c6c9babf8334,
+without the test, for 2.4.4)
+---
+ module/zfs/bpobj.c        |  2 +-
+ module/zfs/dsl_deadlist.c | 23 +++++++++++++++--------
+ 2 files changed, 16 insertions(+), 9 deletions(-)
+
+diff --git a/module/zfs/bpobj.c b/module/zfs/bpobj.c
+index afcb2374f8..42d7ff1abb 100644
+--- a/module/zfs/bpobj.c
++++ b/module/zfs/bpobj.c
+@@ -158,7 +158,6 @@ bpobj_open(bpobj_t *bpo, objset_t *os, uint64_t object)
+ 		return (err);
+ 
+ 	memset(bpo, 0, sizeof (*bpo));
+-	mutex_init(&bpo->bpo_lock, NULL, MUTEX_DEFAULT, NULL);
+ 
+ 	ASSERT0P(bpo->bpo_dbuf);
+ 	ASSERT0P(bpo->bpo_phys);
+@@ -177,6 +176,7 @@ bpobj_open(bpobj_t *bpo, objset_t *os, uint64_t object)
+ 	bpo->bpo_havesubobj = (doi.doi_bonus_size > BPOBJ_SIZE_V1);
+ 	bpo->bpo_havefreed = (doi.doi_bonus_size > BPOBJ_SIZE_V2);
+ 	bpo->bpo_phys = bpo->bpo_dbuf->db_data;
++	mutex_init(&bpo->bpo_lock, NULL, MUTEX_DEFAULT, NULL);
+ 	return (0);
+ }
+ 
+diff --git a/module/zfs/dsl_deadlist.c b/module/zfs/dsl_deadlist.c
+index 41ac72bf1c..4bbb6b12bc 100644
+--- a/module/zfs/dsl_deadlist.c
++++ b/module/zfs/dsl_deadlist.c
+@@ -308,9 +308,10 @@ dsl_deadlist_open(dsl_deadlist_t *dl, objset_t *os, uint64_t object)
+ 
+ 	ASSERT(!dsl_deadlist_is_open(dl));
+ 
+-	mutex_init(&dl->dl_lock, NULL, MUTEX_DEFAULT, NULL);
+-	dl->dl_os = os;
+-	dl->dl_object = object;
++	/*
++	 * On error, leave dl not open (dl_os == NULL), so that callers
++	 * don't dsl_deadlist_close() it.
++	 */
+ 	err = dmu_bonus_hold(os, object, dl, &dl->dl_dbuf);
+ 	if (err != 0)
+ 		return (err);
+@@ -318,14 +319,20 @@ dsl_deadlist_open(dsl_deadlist_t *dl, objset_t *os, uint64_t object)
+ 	if (doi.doi_type == DMU_OT_BPOBJ) {
+ 		dmu_buf_rele(dl->dl_dbuf, dl);
+ 		dl->dl_dbuf = NULL;
++		err = bpobj_open(&dl->dl_bpobj, os, object);
++		if (err != 0)
++			return (err);
+ 		dl->dl_oldfmt = B_TRUE;
+-		return (bpobj_open(&dl->dl_bpobj, os, object));
++	} else {
++		dl->dl_oldfmt = B_FALSE;
++		dl->dl_phys = dl->dl_dbuf->db_data;
++		dl->dl_havetree = B_FALSE;
++		dl->dl_havecache = B_FALSE;
+ 	}
+ 
+-	dl->dl_oldfmt = B_FALSE;
+-	dl->dl_phys = dl->dl_dbuf->db_data;
+-	dl->dl_havetree = B_FALSE;
+-	dl->dl_havecache = B_FALSE;
++	mutex_init(&dl->dl_lock, NULL, MUTEX_DEFAULT, NULL);
++	dl->dl_os = os;
++	dl->dl_object = object;
+ 	return (0);
+ }
+ 

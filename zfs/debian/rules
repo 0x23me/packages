@@ -1,0 +1,14 @@
+#!/usr/bin/make -f
+# build.sh puts the prepared module source in src/ and the DKMS config in debian/zfs-dkms.dkms
+
+%:
+	dh $@ --with dkms
+
+override_dh_auto_configure override_dh_auto_build override_dh_auto_test override_dh_auto_install override_dh_auto_clean:
+
+override_dh_install:
+	mkdir -p debian/zfs-dkms/usr/src
+	cp -a src debian/zfs-dkms/usr/src/zfs-$(DKMS_VERSION)
+
+override_dh_dkms:
+	dh_dkms -V $(DKMS_VERSION)
